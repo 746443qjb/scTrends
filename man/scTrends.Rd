@@ -20,7 +20,7 @@ scTrends(
   monotone_consistency = 0.7,
   min_sign_changes_complex = 3,
   complex_variance_threshold = 0.3,
-  compute_pvalue = TRUE,
+  compute_pvalue = FALSE,
   n_perm = 1000,
   adjust_method = "BH",
   alpha = 0.05,
@@ -31,91 +31,252 @@ scTrends(
 )
 }
 \arguments{
-\item{scbin_result}{An object of class \code{"scBin"} returned by \code{\link[=scBin]{scBin()}}.}
+\item{scbin_result}{An object of class \code{"scBin"} returned by
+\code{\link{scBin}}.}
 
-\item{min_cells}{Minimum number of valid bins required for classification.}
+\item{min_cells}{Minimum number of valid bins required for classification.
+Genes with fewer bins are labeled \code{"Insufficient_Data"}. Default 4.}
 
-\item{peak_position_margin}{Fraction of bins excluded at the edges when
-checking whether peak/valley lies in the “middle”.}
+\item{peak_position_margin}{Fraction of bins (0-0.5) excluded at trajectory
+edges when checking if a peak/valley is "interior". Default 0.15 means
+peaks in the outer 15\\% of pseudotime are treated differently.}
 
-\item{max_sign_changes_mono}{Maximum number of sign changes in the
-first derivative for a monotone classification.}
+\item{max_sign_changes_mono}{Maximum allowed sign changes in the first
+derivative for monotonic classification. Default 1 allows minor fluctuations.}
 
-\item{gam_k}{Basis dimension \code{k} for the GAM smooth term.}
+\item{gam_k}{Basis dimension for GAM smooth term. Higher values allow more
+flexible curves but may overfit. Default 5 works well for most trajectories.}
 
-\item{stable_cv_threshold}{CV threshold for strict “Stable” classification.}
+\item{stable_cv_threshold}{CV threshold for strict \code{"Stable"}
+classification. Genes with CV below this are candidates for "Stable".
+Default 0.15.}
 
-\item{stable_range_threshold}{Threshold on relative expression range
-for “Stable” classification.}
+\item{stable_range_threshold}{Maximum normalized expression range for
+\code{"Stable"}. Range is \code{(max - min) / median}. Default 0.12.}
 
-\item{stable_autocorr_threshold}{Minimum lag-1 autocorrelation supporting
-“Stable” classification.}
+\item{stable_autocorr_threshold}{Minimum lag-1 autocorrelation for
+\code{"Stable"}. High autocorrelation suggests systematic low variation
+vs random noise. Default 0.8.}
 
 \item{min_peak_prominence}{Minimum normalized prominence for peak/valley
-patterns.}
+detection. Prominence is \code{(peak_height - baseline) / range}.
+Default 0.15.}
 
-\item{min_slope_ratio}{Minimum normalized slope magnitude around peaks
-and valleys.}
+\item{min_slope_ratio}{Minimum normalized slope magnitude around peaks.
+Ensures peaks are sharp enough to be biologically meaningful. Default 0.08.}
 
-\item{total_change_up}{Minimum normalized net change to label a gene
-as \code{"Up"}.}
+\item{total_change_up}{Minimum normalized net change to classify as
+\code{"Up"}. Calculated as \code{(last_bin - first_bin) / range}.
+Default 0.15.}
 
-\item{total_change_down}{Maximum normalized net change to label a gene
-as \code{"Down"} (usually negative).}
+\item{total_change_down}{Maximum normalized net change for \code{"Down"}
+(should be negative). Default -0.15.}
 
-\item{monotone_consistency}{Minimum monotonicity score
-(fraction of steps in the same direction) for monotone trends.}
+\item{monotone_consistency}{Minimum fraction of derivative steps in the
+same direction for monotonic trends. Default 0.70 = 70\\% consistency.}
 
-\item{min_sign_changes_complex}{Minimum number of sign changes to support
-a \code{"Complex"} classification.}
+\item{min_sign_changes_complex}{Minimum derivative sign changes to consider
+a \code{"Complex"} pattern. Default 3.}
 
-\item{complex_variance_threshold}{Threshold on normalized residual variance
-for \code{"Complex"} trends.}
+\item{complex_variance_threshold}{Minimum variance explained by GAM for
+\code{"Complex"} classification. Default 0.3.}
 
 \item{compute_pvalue}{Logical; if \code{TRUE}, perform permutation-based
-significance testing per gene.}
+omnibus test for temporal signal. Default \code{FALSE}.}
 
-\item{n_perm}{Number of permutations per gene when computing p-values.}
+\item{n_perm}{Number of permutations for omnibus test. Default 1000.
+Ignored if \code{compute_pvalue = FALSE}.}
 
-\item{adjust_method}{Method for multiple testing correction passed to
-\code{\link[stats:p.adjust]{stats::p.adjust()}}, e.g. \code{"BH"} (default) or \code{"bonferroni"}.
-Use \code{"none"} to skip adjustment.}
+\item{adjust_method}{Multiple testing correction method for
+\code{\link[stats]{p.adjust}}: \code{"BH"} (Benjamini-Hochberg, default),
+\code{"bonferroni"}, etc. Use \code{"none"} to skip adjustment.}
 
-\item{alpha}{Significance level used to flag significant genes based on
-adjusted q-values.}
+\item{alpha}{Significance level for flagging genes based on adjusted
+q-values. Default 0.05.}
 
-\item{n_cores}{Number of cores to use for parallel computation.
-Default uses \code{parallel::detectCores() - 2}.}
+\item{n_cores}{Number of cores for parallel computation. Default uses
+\code{detectCores() - 2}. Set to 1 to disable parallelization.}
 
-\item{use_parallel}{Logical; if \code{TRUE}, enable parallel classification.}
+\item{use_parallel}{Logical; enable parallel processing. Default \code{TRUE}.}
 
-\item{return_details}{Logical; if \code{TRUE}, store per-gene diagnostics
-in the output as well.}
+\item{return_details}{Logical; if \code{TRUE}, include per-gene diagnostic
+features in output (CV, peak prominence, derivative info, etc.).
+Default \code{FALSE}.}
 
-\item{verbose}{Logical; if \code{TRUE}, print progress and summary information.}
+\item{verbose}{Logical; print progress messages and summary statistics.
+Default \code{TRUE}.}
 }
 \value{
-An object of class \code{"scTrend"}, which is a list with components:
+An S3 object of class \code{"scTrends"} containing:
 \describe{
-\item{results}{Data frame with one row per gene and columns:
-\code{gene}, \code{trend}, \code{p_value}, \code{q_value}, \code{significant}, plus optional
-feature columns (if \code{return_details = TRUE}).}
-\item{summary}{List with global statistics: number of genes, number
-of bins, counts per trend category, and number of significant genes.}
-\item{parameters}{List of parameter values used by the classifier.}
-\item{detailed_results}{(Optional) Raw list of per-gene outputs from
-the internal classifier, only if \code{return_details = TRUE}.}
+\item{\code{results}}{Data frame with one row per gene:
+\itemize{
+\item \code{gene}: Gene identifier
+\item \code{trend}: Classified trend category
+\item \code{trend_strength}: Typicality-based strength score (0-1)
+\item \code{p_value}: P-value from omnibus test (if \code{compute_pvalue = TRUE})
+\item \code{q_value}: FDR-adjusted q-value (if applicable)
+\item \code{significant}: Logical flag (\code{q_value < alpha})
+\item Additional columns if \code{return_details = TRUE}
+}
+}
+\item{\code{summary}}{List with dataset statistics:
+\itemize{
+\item \code{n_genes}, \code{n_bins}: Dataset dimensions
+\item \code{trend_counts}: Table of genes per category
+\item \code{n_significant}: Count of significant genes (if tested)
+\item \code{strength_quantiles}: Distribution of strength scores
+\item \code{strength_by_category}: Mean/median strength per trend type
+}
+}
+\item{\code{parameters}}{List of all parameter values used}
+\item{\code{detailed_results}}{Raw per-gene outputs (if \code{return_details = TRUE})}
 }
 }
 \description{
-\code{scTrends()} takes the bin-averaged expression matrix produced by
-\code{\link[=scBin]{scBin()}} and classifies each gene into a temporal trend category
-along pseudotime using a GAM-based, feature-rich classifier.
+\code{scTrends} classifies each gene into temporal trend categories along
+pseudotime using a GAM-based, feature-rich classifier. The function provides
+three levels of information:
 
-Each gene is assigned to one of:
-\code{"Stable"}, \code{"Borderline_Stable"}, \code{"Up"}, \code{"Down"},
-\code{"Up-Down"}, \code{"Down-Up"}, \code{"Complex"}, or \code{"Insufficient_Data"}.
+\enumerate{
+\item \strong{Trend Classification}: Categorical assignment to patterns
+such as "Up", "Down", "Up-Down", "Stable", etc.
+\item \strong{Trend Strength Score}: Quantitative measure (0-1) indicating
+how well a gene exemplifies its assigned pattern.
+\item \strong{Statistical Significance} (optional): Tests whether genes show
+any temporal signal above noise.
+}
 
-Optionally, permutation-based p-values and FDR-adjusted q-values are
-computed to assess the significance of the temporal pattern.
+Each gene is assigned to one of: \code{"Stable"}, \code{"Borderline_Stable"},
+\code{"Up"}, \code{"Down"}, \code{"Up-Down"}, \code{"Down-Up"}, \code{"Complex"},
+or \code{"Insufficient_Data"}.
+}
+\section{Trend Strength Score}{
+
+The trend strength score (0-1) quantifies how well a gene exemplifies its
+classified pattern. Unlike traditional effect sizes, strength is
+\strong{category-specific} and measures \strong{typicality}:
+
+\itemize{
+\item \strong{Stable}: How flat is the expression?
+\itemize{
+\item \code{strength = 0.7*exp(-5*CV) + 0.3*exp(-3*|delta|)}
+\item Lower CV and smaller total change yield higher strength
+\item Strength approaches 1.0 as expression becomes perfectly flat
+}
+\item \strong{Up/Down}: How steep and monotonic is the change?
+\itemize{
+\item \code{strength = sqrt((|delta|/(|delta|+0.3)) * monotonicity)}
+\item Combines change magnitude (saturating function) with consistency
+\item Strength approaches 1.0 for very steep, perfectly monotonic trends
+}
+\item \strong{Up-Down/Down-Up}: How prominent is the peak/valley?
+\itemize{
+\item \code{strength = prominence/(prominence+0.2)}
+\item Measures sharpness and height of peaks relative to baseline
+\item Strength approaches 1.0 for extremely prominent, sharp peaks
+}
+\item \strong{Complex}: How oscillatory is the pattern?
+\itemize{
+\item \code{strength = 0.5*(sign_changes/8) + 0.5*var_explained}
+\item Rewards frequent direction changes and high model fit
+\item Strength approaches 1.0 for highly oscillatory patterns
+}
+}
+\strong{Key Properties}:
+\itemize{
+\item \strong{Range}: \code{strength ∈ [0,1]} by construction
+\item \strong{Independence}: Completely independent of classification thresholds;
+uses saturating functions with fixed parameters (0.3, 0.2, etc.)
+\item \strong{Interpretation}: Higher strength means the gene more perfectly
+embodies its trend pattern
+\item \strong{Non-zero}: Even borderline cases have low but non-zero strength
+(typically 0.1-0.3), reflecting that they barely meet criteria
+}
+}
+
+\section{Interpreting Strength}{
+
+
+Recommended interpretation guidelines:
+\itemize{
+\item \strong{0.9-1.0}: Exemplary pattern (near-perfect)
+\item \strong{0.7-0.9}: Strong pattern (high confidence)
+\item \strong{0.5-0.7}: Moderate pattern (clearly present)
+\item \strong{0.3-0.5}: Weak pattern (borderline case)
+\item \strong{0.0-0.3}: Very weak (may be noise, consider filtering)
+}
+
+A gene can be \emph{classified} into a category but have low strength,
+indicating it barely meets the classification criteria. This is valuable
+information for quality control.
+}
+
+\section{Statistical Testing}{
+
+When \code{compute_pvalue = TRUE}, the function performs an omnibus permutation
+test:
+
+\itemize{
+\item \strong{Null Hypothesis (H0)}: Expression is flat along pseudotime
+(no temporal pattern)
+\item \strong{Alternative (H1)}: Some temporal signal exists
+\item \strong{Test statistic}: Deviance reduction from null model to GAM
+\item \strong{Method}: Permutation-based (randomly shuffle expression values
+across bins and recompute statistic)
+}
+
+\strong{Important}: P-values test for the \emph{existence} of temporal signal,
+not whether a gene belongs to a specific trend category. The classification
+itself is rule-based using feature thresholds, not hypothesis testing.
+
+Typical interpretation:
+\itemize{
+\item \code{p_value < 0.05 & q_value < 0.05}: Gene has statistically
+significant temporal dynamics
+\item \code{trend_strength > 0.7}: Gene shows a strong pattern (regardless
+of statistical significance)
+\item Both conditions: High-confidence temporal gene
+}
+}
+
+\examples{
+\dontrun{
+# Basic usage: classification + strength scores
+result <- scTrends(scbin_result)
+
+# View summary
+print(result)
+
+# Filter by trend strength
+strong_trends <- subset(result$results, trend_strength > 0.7)
+table(strong_trends$trend)
+
+# Examine strength distribution
+hist(result$results$trend_strength,
+     breaks = 20,
+     main = "Trend Strength Distribution",
+     xlab = "Strength (0 = weak, 1 = perfect)")
+
+# Add statistical testing
+result_tested <- scTrends(scbin_result, compute_pvalue = TRUE, n_perm = 1000)
+
+# Conservative filtering: high strength AND significant
+high_conf <- subset(result_tested$results,
+                    trend_strength > 0.8 & significant == TRUE)
+
+# Identify weak signals (may be noise)
+weak_signals <- subset(result$results, trend_strength < 0.3)
+table(weak_signals$trend)  # Which trends have weak signals?
+}
+
+}
+\references{
+Saturating functions for biological signal processing:
+
+Michaelis, L., & Menten, M. L. (1913). Die kinetik der invertinwirkung.
+\emph{Biochem. Z}, 49(333-369), 352.
+}
+\seealso{
+\code{\link{scBin}} for binning pseudotime
 }

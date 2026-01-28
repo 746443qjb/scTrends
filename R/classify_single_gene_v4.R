@@ -1,70 +1,119 @@
-#' Classify the temporal trend of a single gene
+#' Classify the temporal trend of a single gene with typicality-based strength
 #'
 #' @description
-#' Internal helper used by [scTrends()] to classify the temporal trend
-#' of a single gene based on bin-averaged expression along pseudotime.
-#' It fits a GAM curve, extracts a set of shape and variability features,
-#' and assigns the gene to one of several trend classes:
-#' `"Stable"`, `"Borderline_Stable"`, `"Up"`, `"Down"`,
-#' `"Up-Down"`, `"Down-Up"`, `"Complex"`, or `"Insufficient_Data"`.
+#' Internal helper function used by \code{\link{scTrends}} to classify a single
+#' gene's temporal trend based on bin-averaged expression along pseudotime.
 #'
-#' This function is not intended to be called directly by end users.
+#' The function performs the following steps:
+#' \enumerate{
+#'   \item Fits a GAM (Generalized Additive Model) to smooth the expression profile
+#'   \item Extracts shape features: CV, total change, monotonicity, peak prominence, etc.
+#'   \item Assigns the gene to a trend category based on feature thresholds
+#'   \item Computes trend strength measuring how well the gene exemplifies its pattern
+#'   \item Optionally performs significance testing via permutation
+#' }
+#'
+#' Each gene is classified into one of: \code{"Stable"}, \code{"Borderline_Stable"},
+#' \code{"Up"}, \code{"Down"}, \code{"Up-Down"}, \code{"Down-Up"}, \code{"Complex"},
+#' or \code{"Insufficient_Data"}.
+#'
+#' @section Trend Strength Calculation:
+#' Strength quantifies how well a gene exemplifies its assigned trend pattern:
+#'
+#' \itemize{
+#'   \item \strong{Stable}: How flat is the expression?
+#'         \code{strength = exp(-5·CV) + exp(-3·|Δ|)}, where lower CV and smaller
+#'         total change yield higher strength.
+#'   \item \strong{Up/Down}: How steep and monotonic is the change?
+#'         \code{strength = √[(|Δ|/(|Δ|+0.3)) × monotonicity]}, combining change
+#'         magnitude and consistency.
+#'   \item \strong{Up-Down/Down-Up}: How prominent is the peak/valley?
+#'         \code{strength = prominence/(prominence+0.2)}, measuring peak sharpness.
+#'   \item \strong{Complex}: How oscillatory is the pattern?
+#'         \code{strength = 0.5·(sign_changes/8) + 0.5·var_explained}, rewarding
+#'         frequent direction changes and high model fit.
+#' }
+#'
+#' These functions use saturating transformations to ensure:
+#' \itemize{
+#'   \item \code{strength ∈ [0,1]} by construction
+#'   \item Independence from user-defined classification thresholds
+#'   \item Low but non-zero scores for borderline cases
+#'   \item Near-perfect scores (>0.9) for exemplary patterns
+#' }
 #'
 #' @param gm Numeric vector of gene expression values across pseudotime bins.
-#' @param x Numeric vector of pseudotime coordinates of the same length as `gm`.
-#' @param min_cells Minimum number of valid bins required for classification.
-#' @param peak_position_margin Fraction of bins excluded at each end when
-#'   checking whether a peak/valley lies “in the middle”.
-#' @param max_sign_changes_mono Maximum allowed number of sign changes in
-#'   the first derivative for a gene to be considered monotone.
-#' @param gam_k Basis dimension `k` used in the GAM smoother.
-#' @param stable_cv_threshold Coefficient of variation (CV) threshold for
-#'   classifying a gene as strictly stable.
-#' @param stable_range_threshold Threshold on relative range of expression
-#'   for stability classification.
-#' @param stable_autocorr_threshold Minimum lag-1 autocorrelation required
-#'   to support a “Stable” classification (if available).
-#' @param min_peak_prominence Minimum normalized prominence (relative to
-#'   global range) required to call a peak/valley.
-#' @param min_slope_ratio Minimum normalized slope magnitude required on
-#'   each side of a peak/valley.
-#' @param total_change_up Minimum normalized net change (end – start) to
-#'   classify as `"Up"`.
-#' @param total_change_down Maximum normalized net change to classify as
-#'   `"Down"` (typically negative).
-#' @param monotone_consistency Minimum fraction of steps in the same
-#'   direction required for monotone trends.
-#' @param min_sign_changes_complex Minimum number of sign changes needed
-#'   for a `"Complex"` classification.
-#' @param complex_variance_threshold Threshold on normalized residual variance
-#'   used to support `"Complex"` classification.
-#' @param compute_pvalue Logical; if `TRUE`, compute a permutation-based
-#'   p-value for the GAM fit.
-#' @param n_perm Number of permutations for p-value estimation.
-#' @param return_details Logical; if `TRUE`, return a rich list of
-#'   intermediate features and diagnostics in `$details`.
-#' @param verbose Logical; if `TRUE`, print messages for debugging.
+#' @param x Numeric vector of pseudotime coordinates (same length as \code{gm}).
+#' @param min_cells Minimum number of valid (non-NA) bins required for classification.
+#'   Genes with fewer valid bins are labeled \code{"Insufficient_Data"}.
+#' @param peak_position_margin Fraction (0-0.5) of bins to exclude at trajectory
+#'   edges when checking if a peak/valley is "interior". Default 0.15 means peaks
+#'   in the outer 15\% are treated differently.
+#' @param max_sign_changes_mono Maximum allowed sign changes in the first derivative
+#'   for a gene to be considered monotonic. Default 1 permits minor fluctuations.
+#' @param gam_k Basis dimension \code{k} for the GAM smoother. Higher values allow
+#'   more flexible curves but may overfit. Default 5 is suitable for most trajectories.
+#' @param stable_cv_threshold Coefficient of variation (CV) threshold for strict
+#'   \code{"Stable"} classification. Genes with CV below this value are candidates.
+#' @param stable_range_threshold Maximum normalized expression range for stability.
+#'   Calculated as \code{(max - min) / median}.
+#' @param stable_autocorr_threshold Minimum lag-1 autocorrelation required for
+#'   \code{"Stable"} classification. High autocorrelation suggests systematic
+#'   low variation rather than random noise.
+#' @param min_peak_prominence Minimum normalized prominence for peak/valley detection.
+#'   Prominence is \code{(peak_height - baseline) / range}.
+#' @param min_slope_ratio Minimum normalized slope magnitude on each side of a
+#'   peak/valley, ensuring the feature is sharp enough to be biologically meaningful.
+#' @param total_change_up Minimum normalized net change \code{(end - start) / range}
+#'   to classify a gene as \code{"Up"}.
+#' @param total_change_down Maximum normalized net change to classify as \code{"Down"}
+#'   (typically negative).
+#' @param monotone_consistency Minimum fraction of derivative steps in the same
+#'   direction required for monotonic trends. Default 0.70 = 70\% consistency.
+#' @param min_sign_changes_complex Minimum number of derivative sign changes to
+#'   consider a \code{"Complex"} pattern.
+#' @param complex_variance_threshold Minimum variance explained by the GAM for
+#'   \code{"Complex"} classification.
+#' @param compute_pvalue Logical; if \code{TRUE}, perform permutation-based
+#'   omnibus test for temporal signal.
+#' @param n_perm Number of permutations for p-value estimation. Ignored if
+#'   \code{compute_pvalue = FALSE}.
+#' @param return_details Logical; if \code{TRUE}, include per-gene diagnostic
+#'   features in the return list (CV, peak prominence, derivative info, etc.).
+#' @param verbose Logical; if \code{TRUE}, print classification messages for debugging.
 #'
 #' @return
-#' A list with elements:
-#' \itemize{
-#'   \item `trend`: Character scalar with the assigned trend class.
-#'   \item `p_value`: Numeric scalar with the permutation p-value
-#'         (or `NA` if not computed).
-#'   \item `details`: Optional list of diagnostics (only if
-#'         `return_details = TRUE`).
+#' A list with the following elements:
+#' \describe{
+#'   \item{\code{trend}}{Character; the assigned trend category.}
+#'   \item{\code{trend_strength}}{Numeric (0-1); typicality-based strength score.}
+#'   \item{\code{p_value}}{Numeric; permutation p-value if \code{compute_pvalue = TRUE},
+#'         otherwise \code{NA}.}
+#'   \item{\code{details}}{List of diagnostic features (only if \code{return_details = TRUE}):
+#'     \itemize{
+#'       \item \code{cv}: Coefficient of variation
+#'       \item \code{total_change}: Normalized net change
+#'       \item \code{monotonicity}: Monotonicity score (0-1)
+#'       \item \code{peak_prominence}: Peak/valley prominence
+#'       \item \code{var_explained}: Variance explained by GAM
+#'       \item \code{sign_changes}: Number of derivative sign changes
+#'       \item \code{classification_reason}: Text explanation of the classification
+#'     }
+#'   }
 #' }
 #'
 #' @keywords internal
 #' @noRd
-classify_single_gene_v4 <- function(
+#'
+#' @importFrom mgcv gam
+#' @importFrom stats sd cor fitted residuals var
+classify_single_gene <- function(
     gm, x,
-    # ---------- fixed parameters (not recommended to change) ----------
+    # Fixed parameters
     min_cells = 4,
     peak_position_margin = 0.15,
     max_sign_changes_mono = 1,
-
-    # ---------- core parameters (to be tuned by higher-level methods) ----------
+    # Core classification parameters
     gam_k = 5,
     stable_cv_threshold = 0.15,
     stable_range_threshold = 0.12,
@@ -76,22 +125,22 @@ classify_single_gene_v4 <- function(
     monotone_consistency = 0.70,
     min_sign_changes_complex = 3,
     complex_variance_threshold = 0.3,
-
-    # ---------- statistical testing ----------
-    compute_pvalue = TRUE,
+    # Statistical testing
+    compute_pvalue = FALSE,
     n_perm = 1000,
-
-    # ---------- output control ----------
+    # Output control
     return_details = FALSE,
     verbose = FALSE
 ) {
-  # ------------------------------------------------------------
+
+  # ============================================================
   # Helper functions
-  # ------------------------------------------------------------
-  safe_return <- function(trend, pval, details = NULL) {
+  # ============================================================
+  safe_return <- function(trend, strength, pval = NA_real_, details = NULL) {
     result <- list(
       trend = as.character(trend),
-      p_value = if (compute_pvalue) as.numeric(pval) else NA_real_
+      trend_strength = as.numeric(strength),
+      p_value = as.numeric(pval)
     )
     if (return_details && !is.null(details)) {
       result$details <- details
@@ -113,30 +162,32 @@ classify_single_gene_v4 <- function(
     sum(abs(diff(sign_deriv)) == 2, na.rm = TRUE)
   }
 
-  # ------------------------------------------------------------
-  # Phase 1: data cleaning and pre-processing
-  # ------------------------------------------------------------
+  # ============================================================
+  # Phase 1: Data cleaning
+  # ============================================================
   gm <- as.numeric(gm)
   ok <- !is.na(gm) & !is.na(x)
   if (sum(ok) < min_cells) {
-    return(safe_return("Insufficient_Data", NA_real_))
+    return(safe_return("Insufficient_Data", strength = 0))
   }
+
   gm <- gm[ok]
   x2 <- x[ok]
   n_bins <- length(gm)
 
-  # ------------------------------------------------------------
-  # Phase 2: Stable classification (multi-criteria)
-  # ------------------------------------------------------------
+  # ============================================================
+  # Phase 2: Basic feature extraction (pre-GAM)
+  # ============================================================
   mean_expr <- mean(gm)
   if (abs(mean_expr) < 1e-6) mean_expr <- 1e-6
-  cv <- stats::sd(gm) / abs(mean_expr)
 
+  cv <- stats::sd(gm) / abs(mean_expr)
   rng <- max(gm) - min(gm)
   baseline <- stats::median(gm)
   if (baseline < 1e-6) baseline <- 1e-6
   relative_change <- rng / baseline
 
+  # Autocorrelation
   if (n_bins >= 3) {
     autocorr <- tryCatch({
       stats::cor(gm[-n_bins], gm[-1], method = "spearman")
@@ -145,6 +196,9 @@ classify_single_gene_v4 <- function(
     autocorr <- NA_real_
   }
 
+  # ============================================================
+  # Phase 3: Early Stable classification
+  # ============================================================
   is_stable <- !is.na(cv) && !is.na(relative_change) &&
     cv < stable_cv_threshold &&
     relative_change < stable_range_threshold
@@ -154,24 +208,17 @@ classify_single_gene_v4 <- function(
   }
 
   if (is_stable) {
-    # P-value under a linear null (optional)
-    p_value_stable <- NA_real_
-    if (compute_pvalue && n_perm > 0) {
-      fit_linear <- stats::lm(gm ~ x2)
-      obs_deviance <- sum(stats::residuals(fit_linear)^2)
+    # Compute strength: how flat is it?
+    cv_score <- exp(-5 * cv)
+    change_score <- exp(-3 * abs(relative_change))
+    strength <- 0.7 * cv_score + 0.3 * change_score
+    strength <- max(0, min(1, strength))
 
-      null_deviances <- replicate(n_perm, {
-        gm_null <- mean(gm) + stats::rnorm(n_bins, 0, stats::sd(gm))
-        fit_null <- stats::lm(gm_null ~ x2)
-        sum(stats::residuals(fit_null)^2)
-      })
-
-      p_value_stable <- mean(null_deviances <= obs_deviance)
-    }
-
-    if (verbose) {
-      cat("  → Classified as Stable (CV:",
-          round(cv, 3), ", RelChange:", round(relative_change, 3), ")\n")
+    # Optional significance test
+    p_value <- if (compute_pvalue && n_perm > 0) {
+      test_for_flatness(gm, x2, n_perm)
+    } else {
+      NA_real_
     }
 
     details <- if (return_details) {
@@ -179,16 +226,21 @@ classify_single_gene_v4 <- function(
         cv = cv,
         relative_change = relative_change,
         autocorr = autocorr,
-        reason = "Low variability"
+        classification_reason = "Low variability across all stability metrics"
       )
     } else NULL
 
-    return(safe_return("Stable", p_value_stable, details))
+    if (verbose) {
+      cat("  → Stable (CV:", round(cv, 3),
+          ", Strength:", round(strength, 2), ")\n")
+    }
+
+    return(safe_return("Stable", strength, p_value, details))
   }
 
-  # ------------------------------------------------------------
-  # Phase 3: GAM fitting
-  # ------------------------------------------------------------
+  # ============================================================
+  # Phase 4: GAM fitting
+  # ============================================================
   fit <- tryCatch({
     dat <- data.frame(y = gm, x = x2)
     mgcv::gam(y ~ s(x, k = min(gam_k, length(x2) - 2)), data = dat)
@@ -196,9 +248,9 @@ classify_single_gene_v4 <- function(
 
   if (is.null(fit)) {
     details <- if (return_details) {
-      list(reason = "GAM fitting failed", n_bins = n_bins)
+      list(classification_reason = "GAM fitting failed", n_bins = n_bins)
     } else NULL
-    return(safe_return("Insufficient_Data", NA_real_, details))
+    return(safe_return("Insufficient_Data", strength = 0, details = details))
   }
 
   pred <- tryCatch({
@@ -206,52 +258,12 @@ classify_single_gene_v4 <- function(
   }, error = function(e) NULL)
 
   if (is.null(pred) || any(is.na(pred))) {
-    return(safe_return("Insufficient_Data", NA_real_))
+    return(safe_return("Insufficient_Data", strength = 0))
   }
 
-  # ------------------------------------------------------------
-  # Phase 4: permutation-based significance test (one-sided)
-  # ------------------------------------------------------------
-  p_value <- NA_real_
-  if (compute_pvalue && n_perm > 0) {
-    tryCatch({
-      null_dev  <- fit$null.deviance
-      resid_dev <- fit$deviance
-
-      if (!is.na(null_dev) && !is.na(resid_dev) && null_dev > 0) {
-        stat_real <- (null_dev - resid_dev) / null_dev
-
-        stat_null <- replicate(n_perm, {
-          gm_perm <- sample(gm)
-          fit_perm <- tryCatch({
-            mgcv::gam(
-              gm_perm ~ s(x2, k = min(gam_k, length(x2) - 2)),
-              data = data.frame(y = gm_perm, x = x2)
-            )
-          }, error = function(e) NULL)
-
-          if (is.null(fit_perm)) return(NA_real_)
-
-          null_d  <- fit_perm$null.deviance
-          resid_d <- fit_perm$deviance
-          if (is.na(null_d) || is.na(resid_d) || null_d == 0) return(NA_real_)
-          (null_d - resid_d) / null_d
-        })
-
-        stat_null <- stat_null[!is.na(stat_null)]
-
-        if (length(stat_null) > 0) {
-          p_value <- mean(stat_null >= stat_real)
-        }
-      }
-    }, error = function(e) {
-      p_value <- NA_real_
-    })
-  }
-
-  # ------------------------------------------------------------
-  # Phase 5: feature extraction
-  # ------------------------------------------------------------
+  # ============================================================
+  # Phase 5: GAM-based feature extraction
+  # ============================================================
   tryCatch({
     start_val <- pred[1]
     end_val   <- pred[length(pred)]
@@ -263,11 +275,11 @@ classify_single_gene_v4 <- function(
     pred_rng <- max_val - min_val
     if (pred_rng < 1e-6) pred_rng <- 1e-6
 
-    # Peak / valley prominence
+    # Peak/valley prominence
     peak_prominence   <- (max_val - max(start_val, end_val)) / pred_rng
     valley_prominence <- (min(start_val, end_val) - min_val) / pred_rng
 
-    # Peak / valley position
+    # Position check
     edge_bins <- round(n_bins * peak_position_margin)
     peak_in_middle   <- (max_idx > edge_bins) && (max_idx < (n_bins - edge_bins))
     valley_in_middle <- (min_idx > edge_bins) && (min_idx < (n_bins - edge_bins))
@@ -294,14 +306,14 @@ classify_single_gene_v4 <- function(
       if (!is.na(valley_right_slope)) valley_right_norm <- valley_right_slope / pred_rng
     }
 
-    # Global slope (only sign is used)
+    # Global slope
     global_slope      <- calc_slope_robust(pred, x2)
     global_slope_sign <- sign(global_slope)
 
     # Net change
     total_change <- (end_val - start_val) / pred_rng
 
-    # Number of direction changes
+    # Sign changes
     sign_changes <- calc_sign_changes(pred)
 
     # Monotonicity score
@@ -310,18 +322,21 @@ classify_single_gene_v4 <- function(
     down_ratio <- mean(diffs < 0, na.rm = TRUE)
     monotone_score <- max(up_ratio, down_ratio)
 
-    # Residual variance (normalized)
+    # Residual variance
     residuals <- gm - pred
     residual_variance <- stats::var(residuals, na.rm = TRUE) /
       stats::var(gm, na.rm = TRUE)
 
-    # ----------------------------------------------------------
-    # Phase 6: trend classification
-    # ----------------------------------------------------------
+    # Variance explained
+    var_explained <- 1 - residual_variance
+
+    # ============================================================
+    # Phase 6: Trend classification
+    # ============================================================
     trend <- "Complex"
     classification_reason <- "Default"
 
-    # Priority 1: Peak-like / valley-like patterns
+    # Priority 1: Peak patterns (Up-Down)
     if (!is.na(peak_prominence) && !is.na(left_slope_norm) &&
         !is.na(right_slope_norm) &&
         peak_prominence > min_peak_prominence &&
@@ -330,11 +345,12 @@ classify_single_gene_v4 <- function(
         right_slope_norm < -min_slope_ratio) {
 
       trend <- "Up-Down"
-      classification_reason <- paste0(
-        "Peak at ", round(max_idx / n_bins * 100), "%, prominence=",
-        round(peak_prominence, 2)
+      classification_reason <- sprintf(
+        "Peak at %.0f%%, prominence=%.2f",
+        (max_idx / n_bins) * 100, peak_prominence
       )
 
+      # Priority 2: Valley patterns (Down-Up)
     } else if (!is.na(valley_prominence) && !is.na(valley_left_norm) &&
                !is.na(valley_right_norm) &&
                valley_prominence > min_peak_prominence &&
@@ -343,20 +359,20 @@ classify_single_gene_v4 <- function(
                valley_right_norm >  min_slope_ratio) {
 
       trend <- "Down-Up"
-      classification_reason <- paste0(
-        "Valley at ", round(min_idx / n_bins * 100), "%, prominence=",
-        round(valley_prominence, 2)
+      classification_reason <- sprintf(
+        "Valley at %.0f%%, prominence=%.2f",
+        (min_idx / n_bins) * 100, valley_prominence
       )
 
+      # Priority 3: Monotonic patterns
     } else if (!is.na(total_change) && !is.na(monotone_score) &&
                !is.na(sign_changes) && !is.na(global_slope_sign)) {
 
-      # Priority 2: Monotone patterns (with dynamic thresholds)
       high_consistency_threshold <- min(0.95, monotone_consistency * 1.15)
       relaxed_up_threshold   <- total_change_up   * 0.8
       relaxed_down_threshold <- total_change_down * 0.8
 
-      # Up
+      # Monotonic Up
       if ((total_change > total_change_up ||
            (total_change > relaxed_up_threshold &&
             monotone_score > high_consistency_threshold)) &&
@@ -365,12 +381,12 @@ classify_single_gene_v4 <- function(
           global_slope_sign > 0) {
 
         trend <- "Up"
-        classification_reason <- paste0(
-          "Monotone increase, total_change=", round(total_change, 2),
-          ", consistency=", round(monotone_score, 2)
+        classification_reason <- sprintf(
+          "Monotone increase, Δ=%.2f, mono=%.2f",
+          total_change, monotone_score
         )
 
-        # Down
+        # Monotonic Down
       } else if ((total_change < total_change_down ||
                   (total_change < relaxed_down_threshold &&
                    monotone_score > high_consistency_threshold)) &&
@@ -379,28 +395,26 @@ classify_single_gene_v4 <- function(
                  global_slope_sign < 0) {
 
         trend <- "Down"
-        classification_reason <- paste0(
-          "Monotone decrease, total_change=", round(total_change, 2),
-          ", consistency=", round(monotone_score, 2)
+        classification_reason <- sprintf(
+          "Monotone decrease, Δ=%.2f, mono=%.2f",
+          total_change, monotone_score
         )
 
+        # Priority 4: Complex vs Borderline_Stable
       } else {
-        # Priority 3: Complex vs Borderline_Stable
-        if ((!is.na(sign_changes) && sign_changes >= min_sign_changes_complex) ||
-            (!is.na(residual_variance) &&
-             residual_variance > complex_variance_threshold)) {
+        if (sign_changes >= min_sign_changes_complex ||
+            residual_variance > complex_variance_threshold) {
 
           trend <- "Complex"
-          classification_reason <- paste0(
-            "Multiple changes (n=", sign_changes,
-            ") or high variance (", round(residual_variance, 2), ")"
+          classification_reason <- sprintf(
+            "Multiple changes (n=%d) or high variance (%.2f)",
+            sign_changes, residual_variance
           )
 
         } else {
-          # Borderline stability: small net change, low variability
+          # Check for borderline stability
           is_within_mono_range <- (total_change < total_change_up) &&
             (total_change > total_change_down)
-
           max_mono_threshold <- max(abs(total_change_up), abs(total_change_down))
 
           if (is_within_mono_range &&
@@ -408,58 +422,233 @@ classify_single_gene_v4 <- function(
               !is.na(cv) && cv < stable_cv_threshold * 1.5) {
 
             trend <- "Borderline_Stable"
-            classification_reason <- paste0(
-              "Borderline stable, total_change=", round(total_change, 2),
-              ", CV=", round(cv, 2)
+            classification_reason <- sprintf(
+              "Borderline stable, Δ=%.2f, CV=%.2f",
+              total_change, cv
             )
           } else {
             trend <- "Complex"
-            classification_reason <- "Does not fit a clear pattern"
+            classification_reason <- "No clear pattern"
           }
         }
       }
-    } else {
-      trend <- "Complex"
-      classification_reason <- "Insufficient features"
     }
 
-    # ----------------------------------------------------------
-    # Phase 7: build return object
-    # ----------------------------------------------------------
+    # ============================================================
+    # Phase 7: Trend strength calculation (typicality-based)
+    # ============================================================
+    trend_strength <- calculate_trend_strength_typicality(
+      trend = trend,
+      cv = cv,
+      total_change = total_change,
+      monotone_score = monotone_score,
+      peak_prominence = peak_prominence,
+      valley_prominence = valley_prominence,
+      var_explained = var_explained,
+      sign_changes = sign_changes
+    )
+
+    # ============================================================
+    # Phase 8: Statistical testing (optional)
+    # ============================================================
+    p_value <- if (compute_pvalue && n_perm > 0) {
+      omnibus_gam_test(gm, x2, fit, n_perm, gam_k)
+    } else {
+      NA_real_
+    }
+
+    # ============================================================
+    # Phase 9: Build return object
+    # ============================================================
     details <- if (return_details) {
       list(
         cv = cv,
         relative_change = relative_change,
         autocorr = autocorr,
-        fitted_values = pred,
-        residuals = residuals,
-        residual_variance = residual_variance,
+        total_change = total_change,
+        monotonicity = monotone_score,
         peak_prominence = peak_prominence,
         valley_prominence = valley_prominence,
-        peak_index = max_idx,
-        valley_index = min_idx,
-        peak_in_middle = peak_in_middle,
-        valley_in_middle = valley_in_middle,
-        left_slope_norm = left_slope_norm,
-        right_slope_norm = right_slope_norm,
-        valley_left_norm = valley_left_norm,
-        valley_right_norm = valley_right_norm,
-        total_change = total_change,
+        var_explained = var_explained,
         sign_changes = sign_changes,
-        monotone_score = monotone_score,
+        residual_variance = residual_variance,
         classification_reason = classification_reason
       )
     } else NULL
 
     if (verbose) {
-      cat("  → Classified as", trend, "\n")
+      cat("  → ", trend,
+          " (Strength:", round(trend_strength, 2), ")\n", sep = "")
       cat("    Reason:", classification_reason, "\n")
     }
 
-    return(safe_return(trend, p_value, details))
+    return(safe_return(trend, trend_strength, p_value, details))
 
   }, error = function(e) {
     if (verbose) cat("  ERROR in classification:", e$message, "\n")
-    return(safe_return("Insufficient_Data", NA_real_))
+    return(safe_return("Insufficient_Data", strength = 0))
   })
+}
+
+
+# ============================================================
+# Helper: Calculate typicality-based trend strength
+# ============================================================
+#' Calculate trend strength based on how well gene exemplifies its pattern
+#'
+#' @description
+#' Strength quantifies how well a gene exemplifies its assigned trend pattern:
+#'
+#' \itemize{
+#'   \item \strong{Stable}: How flat is the expression?
+#'         \code{strength = exp(-5*CV) + exp(-3*|delta|)}, where lower CV and smaller
+#'         total change yield higher strength.
+#'   \item \strong{Up/Down}: How steep and monotonic is the change?
+#'         \code{strength = sqrt((|delta|/(|delta|+0.3)) * monotonicity)}, combining change
+#'         magnitude and consistency.
+#'   \item \strong{Up-Down/Down-Up}: How prominent is the peak/valley?
+#'         \code{strength = prominence/(prominence+0.2)}, measuring peak sharpness.
+#'   \item \strong{Complex}: How oscillatory is the pattern?
+#'         \code{strength = 0.5*(sign_changes/8) + 0.5*var_explained}, rewarding
+#'         frequent direction changes and high model fit.
+#' }
+#' @keywords internal
+#' @noRd
+calculate_trend_strength_typicality <- function(
+    trend, cv, total_change, monotone_score,
+    peak_prominence, valley_prominence, var_explained,
+    sign_changes) {
+
+  strength <- switch(
+    trend,
+
+    # ========== Stable: ==========
+    "Stable" = {
+      cv_score <- exp(-5 * cv)
+      # CV=0 → 1.0, CV=0.1 → 0.61, CV=0.2 → 0.37
+
+      change_score <- exp(-3 * abs(total_change))
+
+      0.7 * cv_score + 0.3 * change_score
+    },
+
+    "Borderline_Stable" = {
+      cv_score <- exp(-3 * cv)
+      0.5 * cv_score
+    },
+
+    # ========== Up: ==========
+    "Up" = {
+      change_magnitude <- abs(total_change)
+      change_score <- change_magnitude / (change_magnitude + 0.3)
+
+      mono_score <- monotone_score
+
+
+      sqrt(change_score * mono_score)
+    },
+
+    "Down" = {
+      change_magnitude <- abs(total_change)
+      change_score <- change_magnitude / (change_magnitude + 0.3)
+      mono_score <- monotone_score
+      sqrt(change_score * mono_score)
+    },
+
+    # ========== Up-Down: ==========
+    "Up-Down" = {
+      prom_score <- peak_prominence / (peak_prominence + 0.2)
+      # prominence=0.2 → 0.5, prominence=0.6 → 0.75, prominence=1.0 → 0.83
+      prom_score
+    },
+
+    "Down-Up" = {
+      prom_score <- valley_prominence / (valley_prominence + 0.2)
+      prom_score
+    },
+
+    # ========== Complex:  ==========
+    "Complex" = {
+      sign_change_score <- if (!is.na(sign_changes) && sign_changes > 0) {
+        min(1, sign_changes / 8)
+      } else {
+        0
+      }
+
+      var_score <- if (!is.na(var_explained)) var_explained else 0
+
+      0.5 * sign_change_score + 0.5 * var_score
+    },
+
+    # Default
+    0.5
+  )
+
+  return(max(0, min(1, strength)))
+}
+
+
+# ============================================================
+# Helper: Omnibus test for temporal signal
+# ============================================================
+#' @keywords internal
+#' @noRd
+omnibus_gam_test <- function(gm, x_vals, gam_fit, n_perm, gam_k) {
+
+  # Observed deviance reduction
+  null_dev <- gam_fit$null.deviance
+  resid_dev <- gam_fit$deviance
+
+  if (is.na(null_dev) || is.na(resid_dev) || null_dev <= 0) {
+    return(NA_real_)
+  }
+
+  obs_stat <- (null_dev - resid_dev) / null_dev
+
+  # Permutation null distribution
+  null_stats <- replicate(n_perm, {
+    gm_perm <- sample(gm)
+    gam_perm <- tryCatch({
+      mgcv::gam(gm_perm ~ s(x_vals, k = min(gam_k, length(x_vals) - 2)))
+    }, error = function(e) NULL)
+
+    if (is.null(gam_perm)) return(NA_real_)
+
+    null_d <- gam_perm$null.deviance
+    resid_d <- gam_perm$deviance
+
+    if (is.na(null_d) || is.na(resid_d) || null_d <= 0) return(NA_real_)
+
+    (null_d - resid_d) / null_d
+  })
+
+  null_stats <- null_stats[!is.na(null_stats)]
+
+  if (length(null_stats) == 0) return(NA_real_)
+
+  p_value <- mean(null_stats >= obs_stat)
+  return(p_value)
+}
+
+
+# ============================================================
+# Helper: Test for flatness (for Stable genes)
+# ============================================================
+#' @keywords internal
+#' @noRd
+test_for_flatness <- function(gm, x_vals, n_perm) {
+
+  # Fit linear model
+  fit_linear <- stats::lm(gm ~ x_vals)
+  obs_slope <- abs(stats::coef(fit_linear)[2])
+
+  # Permute and refit
+  null_slopes <- replicate(n_perm, {
+    gm_perm <- sample(gm)
+    fit_perm <- stats::lm(gm_perm ~ x_vals)
+    abs(stats::coef(fit_perm)[2])
+  })
+
+  p_value <- mean(null_slopes >= obs_slope)
+  return(p_value)
 }

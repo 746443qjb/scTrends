@@ -1,6 +1,6 @@
 Package: scTrends
 Title: Trend Detection for Single-Cell Pseudotime Data
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: 
     person("Jianbo", "Qing", email = "Dr.jianboqing@email.com", role = c("aut", "cre"))
 Description: Tools to bin single-cell expression along pseudotime, 
