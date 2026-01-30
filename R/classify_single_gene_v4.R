@@ -652,3 +652,6 @@ test_for_flatness <- function(gm, x_vals, n_perm) {
   p_value <- mean(null_slopes >= obs_slope)
   return(p_value)
 }
+
+
+

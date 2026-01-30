@@ -9,9 +9,10 @@ plot_trends(
   bin_means,
   x,
   trend_type = "none",
-  sig_metric = c("p_value", "q_value", "none"),
-  max_genes = 30,
+  min_strength = 0.5,
+  sig_metric = c("none", "p_value", "q_value"),
   sig_cutoff = 0.05,
+  max_genes = 30,
   show_individual = TRUE,
   show_mean = TRUE,
   show_se = TRUE,
@@ -28,9 +29,9 @@ plot_trends(
 \arguments{
 \item{trend_result}{Either:
 \itemize{
-\item an object of class \code{"scTrend"} produced by \code{\link[=scTrends]{scTrends()}}, or
+\item an object of class \code{"scTrends"} produced by \code{\link[=scTrends]{scTrends()}}, or
 \item a \code{data.frame} with at least the columns \code{gene}, \code{trend},
-and optionally \code{p_value}, \code{q_value}.
+\code{trend_strength}, and optionally \code{p_value}, \code{q_value}.
 }}
 
 \item{bin_means}{A numeric matrix of bin-averaged expression values with
@@ -43,13 +44,18 @@ columns of \code{bin_means} (e.g. \code{scbin_result$x}).}
 \item{trend_type}{Character scalar specifying which trend to plot.
 Use \code{"none"} to ignore trend categories and include all selected genes.}
 
-\item{sig_metric}{Significance metric to use for gene filtering.
-One of \code{"p_value"}, \code{"q_value"}, or \code{"none"} (no significance filtering).}
+\item{min_strength}{Numeric threshold for trend strength (0-1). Only genes
+with \code{trend_strength >= min_strength} will be plotted. Default 0.5.}
 
-\item{max_genes}{Integer. Maximum number of genes to plot after filtering.}
+\item{sig_metric}{Significance metric to use for gene filtering.
+One of \code{"p_value"}, \code{"q_value"}, or \code{"none"} (no significance filtering).
+Default \code{"none"}.}
 
 \item{sig_cutoff}{Numeric threshold for \code{p_value} or \code{q_value} when
 \code{sig_metric != "none"}. Default is \code{0.05}.}
+
+\item{max_genes}{Integer. Maximum number of genes to plot after filtering.
+Default 30.}
 
 \item{show_individual}{Logical; if \code{TRUE}, plot individual gene trajectories.}
 
@@ -85,6 +91,7 @@ based on bin-averaged expression (e.g. from \code{\link[=scBin]{scBin()}}) and t
 classification results (e.g. from \code{\link[=scTrends]{scTrends()}}). It can:
 \itemize{
 \item filter genes by trend type (e.g. \code{"Up"}, \code{"Down"}, \code{"Complex"});
+\item filter by trend strength score (default ≥ 0.5);
 \item optionally filter by statistical significance (\code{p_value} or \code{q_value});
 \item plot individual gene trajectories;
 \item overlay the mean trajectory and an uncertainty band (standard error).
@@ -95,27 +102,41 @@ that can be further customized with user-defined themes, labels, etc.
 }
 \examples{
 \dontrun{
-  # Suppose you have:
-  #   sb      <- scBin(seurat_obj, pseudotime_col = "pseudotime")
-  #   trends  <- scTrends(sb)
-
+  # Basic usage: plot high-strength Up genes
   p <- plot_trends(
-    trend_result = trends,          # or trends$results
+    trend_result = trends,
     bin_means    = sb$bin_means,
     x            = sb$x,
     trend_type   = "Up",
+    min_strength = 0.7  # High confidence only
+  )
+
+  # Filter by both strength and significance
+  p <- plot_trends(
+    trend_result = trends,
+    bin_means    = sb$bin_means,
+    x            = sb$x,
+    trend_type   = "Up",
+    min_strength = 0.6,
     sig_metric   = "q_value",
-    sig_cutoff   = 0.05,
-    max_genes    = 50
+    sig_cutoff   = 0.05
   ) +
     ggplot2::labs(
-      title = "Up-regulated genes",
+      title = "Up-regulated genes (strength ≥ 0.6, FDR < 0.05)",
       x = "Pseudotime",
-      y = "Expression"
+      y = "Normalized Expression"
     ) +
     ggplot2::theme_minimal()
 
-  print(p)
+  # Plot all trends with moderate strength, no significance filter
+  p <- plot_trends(
+    trend_result = trends,
+    bin_means    = sb$bin_means,
+    x            = sb$x,
+    trend_type   = "none",
+    min_strength = 0.5,
+    sig_metric   = "none"
+  )
 }
 
 }
